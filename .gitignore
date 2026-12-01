@@ -46,3 +46,7 @@ replay_pid*
 
 # Theme files hold the answers
 themes/**/*.json
+
+### Local notes ###
+STATUS.md
+CLAUDE.local.md
