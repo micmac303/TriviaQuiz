@@ -368,7 +368,7 @@ class PartyFlowIntegrationTest {
             hostController.removeTheme("test.json", false, false, null, session, phone)
         }
 
-        assertEquals(false, model["onHostComputer"])
+        assertEquals(false, model["themeAdmin"])
         assertTrue(isMarkedUsed(question))
     }
 

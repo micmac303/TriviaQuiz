@@ -14,9 +14,9 @@
     {{/joinLinks}}
   </div>
   {{^joinLinks}}
-    <p class="error">Couldn't work out this machine's network address. Check you're on Wi-Fi.</p>
+    <p class="error">{{#lanLinks}}Couldn't work out this machine's network address. Check you're on Wi-Fi.{{/lanLinks}}{{^lanLinks}}No public address is set (trivia.public-url).{{/lanLinks}}</p>
   {{/joinLinks}}
-  <p class="join-hint">Everyone must be on the same Wi-Fi. Room code <strong>{{code}}</strong>.</p>
+  <p class="join-hint">{{#lanLinks}}Everyone must be on the same Wi-Fi. {{/lanLinks}}Room code <strong>{{code}}</strong>.</p>
 </div>
 
 <div id="room"></div>
@@ -73,29 +73,29 @@
           {{! data-hide-theme: the script below sends it without reloading. The formaction is the fallback. }}
           <button type="submit" class="secondary small" formaction="/party/host/hide-theme"
             name="theme" value="{{id}}" data-hide-theme="{{id}}">{{#hidden}}Show{{/hidden}}{{^hidden}}Hide{{/hidden}}</button>
-          {{#onHostComputer}}
+          {{#themeAdmin}}
             <button type="submit" class="secondary small" formaction="/party/host/remove-theme"
               name="theme" value="{{id}}" data-label="{{name}}"
               onclick="return confirm('Remove ' + this.dataset.label + '? The file moves to themes/removed.')">Remove</button>
-          {{/onHostComputer}}
+          {{/themeAdmin}}
         </li>
       {{/themes}}
     </ul>
     {{#themeErrors}}
       <p class="error">
         Skipped {{file}}: {{reason}}
-        {{#onHostComputer}}
+        {{#themeAdmin}}
           <button type="submit" class="secondary small" formaction="/party/host/remove-theme"
             name="theme" value="{{file}}" data-label="{{file}}"
             onclick="return confirm('Remove ' + this.dataset.label + '? The file moves to themes/removed.')">Remove</button>
-        {{/onHostComputer}}
+        {{/themeAdmin}}
       </p>
     {{/themeErrors}}
     <button type="submit" class="secondary" formaction="/party/host/refresh">Refresh themes</button>
-    {{#onHostComputer}}
+    {{#themeAdmin}}
       <button type="submit" class="secondary" formaction="/party/host/reset-used"
         onclick="return confirm('Mark every question in every theme as unused?')">Reset used questions</button>
-    {{/onHostComputer}}
+    {{/themeAdmin}}
   </fieldset>
 
   {{#inLobby}}
@@ -110,6 +110,11 @@
   <form method="post" action="/party/host/close">
     <button type="submit" class="secondary">Close room</button>
   </form>
+  {{#signedIn}}
+    <form method="post" action="/host/logout">
+      <button type="submit" class="secondary">Sign out</button>
+    </form>
+  {{/signedIn}}
 </div>
 
 <p><a href="/">Back to home</a></p>

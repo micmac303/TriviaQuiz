@@ -1,0 +1,21 @@
+{{> header}}
+
+<h1>{{title}}</h1>
+
+<p>Enter the host password to host a game and manage themes from this browser.</p>
+
+{{#error}}
+  <p class="error">{{error}}</p>
+{{/error}}
+
+<form method="post" action="/host/login">
+  <label>
+    Host password
+    <input type="password" name="password" autocomplete="current-password" required autofocus>
+  </label>
+  <button type="submit">Sign in</button>
+</form>
+
+<p>Playing? Open the join link the host sent you instead.</p>
+
+{{> footer}}

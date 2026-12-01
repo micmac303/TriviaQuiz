@@ -24,7 +24,9 @@ import org.springframework.web.bind.annotation.PostMapping
 @Controller
 class HostController(
     private val gameRoomService: GameRoomService,
-    @Value("\${trivia.public-url:}") private val publicUrl: String
+    @Value("\${trivia.public-url:}") private val publicUrl: String,
+    /** Whether to list this machine's Wi-Fi addresses: off when hosted online. */
+    @Value("\${trivia.lan-links:true}") private val lanLinks: Boolean
 ) {
 
     /** Shows the host screen, creating a room the first time this browser asks for one. */
@@ -36,7 +38,8 @@ class HostController(
 
         model["title"] = "Host a game"
         model["code"] = room.code
-        model["joinLinks"] = joinLinks(joinUrls(request, room.code, publicUrl))
+        model["joinLinks"] = joinLinks(joinUrls(request, room.code, publicUrl, lanLinks))
+        model["lanLinks"] = lanLinks
         model["minPlayers"] = GameRoomService.MIN_PLAYERS
         return "host"
     }

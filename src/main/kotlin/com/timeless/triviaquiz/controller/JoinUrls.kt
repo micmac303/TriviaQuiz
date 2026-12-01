@@ -11,12 +11,14 @@ import java.net.NetworkInterface
  * VPNs and Docker bridges can add more, so all candidates are listed rather than guessed at.
  *
  * [publicUrl] (`trivia.public-url`, e.g. the Cloudflare tunnel's address) comes first when set,
- * for players who aren't on the same Wi-Fi.
+ * for players who aren't on the same Wi-Fi. Without [lanLinks] (hosted online, where the server's
+ * own addresses mean nothing to a phone) it's the only one.
  */
-internal fun joinUrls(request: HttpServletRequest, code: String, publicUrl: String?): List<String> {
+internal fun joinUrls(request: HttpServletRequest, code: String, publicUrl: String?, lanLinks: Boolean = true): List<String> {
     val port = request.serverPort
     val online = publicUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }?.let { "$it/j/$code" }
-    return listOfNotNull(online) + lanAddresses().map { "http://$it:$port/j/$code" }
+    val lan = if (lanLinks) lanAddresses().map { "http://$it:$port/j/$code" } else emptyList()
+    return listOfNotNull(online) + lan
 }
 
 private fun lanAddresses(): List<String> =
