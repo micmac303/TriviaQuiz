@@ -114,6 +114,11 @@ class PartyHostController(
         model["themeAdmin"] = isThemeAdmin(request)
         model["signedIn"] = isSignedInHost(request)
         model["lanLinks"] = lanLinks
+        model["themeStore"] = themeLoader.storeDescription
+        model["themeStoreTemporary"] = !themeLoader.storeDurable
+        // Shown once: an upload's or a theme maker's result.
+        model["hostMessage"] = (session.getAttribute(RoomSession.HOST_MESSAGE) as? HostMessage)
+            ?.also { session.removeAttribute(RoomSession.HOST_MESSAGE) }
         return "party-host"
     }
 

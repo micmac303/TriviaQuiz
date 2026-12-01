@@ -2,6 +2,17 @@
 
 <h1>{{title}}</h1>
 
+{{#hostMessage}}
+  <div class="banner {{#error}}bad{{/error}}{{^error}}ok{{/error}}" role="status">
+    <p>{{text}}</p>
+    {{#hasDetails}}
+      <ul>
+        {{#details}}<li>{{.}}</li>{{/details}}
+      </ul>
+    {{/hasDetails}}
+  </div>
+{{/hostMessage}}
+
 <div class="join-card">
   <p>Scan the code with a phone's camera, or open a browser and go to the address:</p>
   <div class="join-links">
@@ -57,7 +68,7 @@
   <fieldset>
     <legend>Themes</legend>
     {{^themes}}
-      <p>No themes yet. Add JSON files to the <code>themes/</code> folder, then refresh.</p>
+      <p>No themes yet. Upload theme files below{{#themeAdmin}}, or make one{{/themeAdmin}}, then refresh.</p>
     {{/themes}}
     {{#anyFlagged}}
       <p class="question-meta">Players flagged some themes as bad while picking. They're listed first: consider removing them.</p>
@@ -76,7 +87,7 @@
           {{#themeAdmin}}
             <button type="submit" class="secondary small" formaction="/party/host/remove-theme"
               name="theme" value="{{id}}" data-label="{{name}}"
-              onclick="return confirm('Remove ' + this.dataset.label + '? The file moves to themes/removed.')">Remove</button>
+              onclick="return confirm('Remove ' + this.dataset.label + '? It is kept aside, not deleted.')">Remove</button>
           {{/themeAdmin}}
         </li>
       {{/themes}}
@@ -87,7 +98,7 @@
         {{#themeAdmin}}
           <button type="submit" class="secondary small" formaction="/party/host/remove-theme"
             name="theme" value="{{file}}" data-label="{{file}}"
-            onclick="return confirm('Remove ' + this.dataset.label + '? The file moves to themes/removed.')">Remove</button>
+            onclick="return confirm('Remove ' + this.dataset.label + '? It is kept aside, not deleted.')">Remove</button>
         {{/themeAdmin}}
       </p>
     {{/themeErrors}}
@@ -102,6 +113,23 @@
     <button type="submit">Start game</button>
   {{/inLobby}}
 </form>
+
+{{#themeAdmin}}
+  <fieldset>
+    <legend>Theme files</legend>
+    <p class="question-meta">Themes are kept in {{themeStore}}.
+      {{#themeStoreTemporary}}<strong class="error">They'll be lost when the app restarts: download them before then.</strong>{{/themeStoreTemporary}}</p>
+    <p><a href="/party/host/themes.zip" download>Download all themes (.zip)</a></p>
+    <form method="post" action="/party/host/upload" enctype="multipart/form-data">
+      <label>
+        Upload theme files: one or more <code>.json</code> files, or a <code>.zip</code> of them. A theme
+        with the same file name is replaced.
+        <input type="file" name="files" accept=".json,.zip,application/json,application/zip" multiple required>
+      </label>
+      <button type="submit" class="secondary">Upload</button>
+    </form>
+  </fieldset>
+{{/themeAdmin}}
 
 <div class="host-actions">
   <form method="post" action="/party/host/reset">
