@@ -29,6 +29,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Run only the tests that don't need the network
 ./gradlew test --tests MultiplayerGameTest --tests GameRoomTest --tests RoomLobbyIntegrationTest --tests RepositoriesTests
 
+# Copy hosted themes (DATABASE_URL) into a folder to review, and back (never deletes)
+DATABASE_URL='postgresql://...' ./gradlew bootRun --args='--trivia.sync=pull --trivia.sync-dir=/tmp/themes'
+DATABASE_URL='postgresql://...' ./gradlew bootRun --args='--trivia.sync=push --trivia.sync-dir=/tmp/themes'
+
 # Clean
 ./gradlew clean
 ```
@@ -64,6 +68,20 @@ client address (`server.forward-headers-strategy=native` makes Tomcat use the fo
 allowlist; anything else is host-only by default. Player names are capped at
 `JoinController.MAX_NAME_LENGTH` (24).
 
+**Host password (`HostLoginController`).** With `trivia.host-password` (`TRIVIA_HOST_PASSWORD`)
+set, `/host/login` is reachable online too, and a correct password sets `RoomSession.HOST_SIGNED_IN`
+(session id renewed); the filter then lets that browser reach everything. 5 wrong tries in 5 minutes
+lock that client address out. Without a password, nothing above changes and `/host/login` is 404.
+Theme admin (Remove, Reset used, upload, download, make) checks `isThemeAdmin()`: the host computer
+or a signed-in host. Sessions are cookie-only (`tracking-modes=cookie`).
+
+**Hosting on Render** (`Dockerfile`; `render.yaml` is optional, as the user deploys from the public
+repo URL by hand plus a Deploy Hook; steps in `docs/RUNNING.md` section 5). Every request there is
+"from the internet", so hosting needs the host password. `server.port` comes from `PORT`,
+`trivia.public-url` from Render's `RENDER_EXTERNAL_URL`, and the image sets `TRIVIA_LAN_LINKS=false`
+so no Wi-Fi join links are listed. Render's free disk is wiped on every deploy, restart and sleep,
+so themes must be in the database (`DATABASE_URL`); the host page warns when they aren't durable.
+
 ## Architecture
 
 Spring Boot 3.5 / Kotlin app that renders a trivia quiz using server-side Mustache templates. Data is fetched from the [Open Trivia Database](https://opentdb.com) via a reactive `WebClient`.
@@ -81,14 +99,17 @@ Both `spring-boot-starter-web` (MVC) and `spring-boot-starter-webflux` are on th
 - **Bad-theme flags:** the picker can flag an offered theme (`/api/room/{code}/party/flag`), once per player per theme per room (`GameRoom.flagTheme`). The count is saved as top-level `"flags"` in the theme file and shown only on the host page, most flagged first. Players only see whether they flagged it. Flagging doesn't bump `version`.
 
 **How Theme Party works.** A `GameRoom` has a `mode`; party rooms hold a `ThemePartyGame` in `party` and never set `game`.
-- Themes are `themes/*.json` in the working directory (override with `trivia.themes-dir`), re-read on each request by `ThemeLoader`. Format: `{"theme", "questions": [{"difficulty", "question", "correct_answer", "incorrect_answers", "explanation", "used"?}]}`. Invalid files are skipped and listed on the host page.
+- Themes are `themes/*.json` in the working directory (override with `trivia.themes-dir`), or rows of the `theme_file` table when hosted, re-read on each request by `ThemeLoader`. Format: `{"theme", "questions": [{"difficulty", "question", "correct_answer", "incorrect_answers", "explanation", "used"?}]}`. Invalid files are skipped and listed on the host page.
 - `THEME_QUESTION_SPLIT` (`game/ThemeModels.kt`) sets the difficulties, their order and the minimum of each a theme file needs, whatever rounds are chosen (2 easy, 2 medium, 2 hard). `DEFAULT_ROUND_COUNTS` is the host's starting choice, and `roundDifficulties` turns a choice into the list of rounds.
 - The only timer is the optional time limit on answering (constants in `game/ThemePartyGame.kt`). It has no scheduler: the first poll after the deadline reveals. Polling never moves on from a reveal. The last answer also causes the reveal, any player's `/party/next` ends it (exact version match, so the first tap wins), and the host's `/party/host/kick` removes a player nobody should wait for, which can also cause the reveal. So can a player's `/play/leave`: both go through `removeFromParty`.
-- **The app writes to the theme files:** `"used": true` is saved at each reveal, outside the room mutex. Draws prefer questions not asked this game, then unused ones. Any test or manual run that plays a game must point `trivia.themes-dir` at a copy.
+- **Theme storage (`service/ThemeStore.kt`).** `ThemeLoader` does all parsing, validation and the hand-written layout (`format`), and serialises calls; a `ThemeStore` only holds the files' text. `FolderThemeStore` is the themes folder (atomic replace, `removed/` subfolder). `DatabaseThemeStore` is the `theme_file` table (`ThemeFile` entity: name, content as varchar, `removed`, `updatedAt`): it caches active themes in memory, as the picker polls every second, and every 10 s compares row count and latest `updatedAt` to pick up changes from another copy of the app (the laptop pointed at the same Neon database); **Refresh themes** reloads at once. `ThemeStoreConfig` picks the store from `trivia.theme-store` (`folder` default, or `database`). `DatabaseUrlEnvironment` (registered in `META-INF/spring.factories`) turns a Neon-style `DATABASE_URL` (`postgresql://user:pass@host/db?...`) into Spring datasource settings, switches to the database store and sets `ddl-auto=update`; explicit settings win, which is why `application.properties` must not set `trivia.theme-store`. Uploaded and generated themes go through `ThemeLoader.save`/`saveNew`, which validate exactly as loading does and only accept plain `.json` names (`isSafeThemeName`). `ThemeSync` (`trivia.sync=pull|push`, `trivia.sync-dir`) copies between the store and a folder, then exits.
+- **Upload and download (`ThemeAdminController`, `ThemeTransfer.kt`).** `/party/host/themes.zip` downloads every theme (removed ones under `removed/`); `/party/host/upload` takes `.json` files or a `.zip` (entries by base name only, `removed/` and `__MACOSX` skipped, size-capped against zip bombs), each replacing an active theme of that name. Results come back in `RoomSession.HOST_MESSAGE` (`HostMessage`), shown once on the host page, never as `room.notice` (which players see).
+- **Making themes (`service/maker/`, `ThemeMakerController` `/party/host/make-theme`).** `ThemeMaker`: Gemini plans ~6 searches and the topic's meaning → `WebSearch` (`TavilySearch`) fetches pages' text, plus pasted links (Tavily extract) and `Wikipedia` → Gemini writes ~14 per difficulty, each naming its source (JSON schema) → a separate checker answers **blind** (sources, question, shuffled options; never the intended answer) and a question is kept only if it picks the writer's answer with `one_right` and `sure` → up to 10 per difficulty saved via `saveNew` (`topic.toSlug()`, numbered if taken). The checker is `GroqModel` when `GROQ_API_KEY` is set (source text batched to `checkBudgetChars` for Groq's small free token limits), else a second `GeminiModel` at temperature 0. Keys: `GEMINI_API_KEY`, `TAVILY_API_KEY` (required, else `ThemeMakerSetup.missing` is shown), `GROQ_API_KEY`; models `trivia.gemini.model`, `trivia.checker.model`. One at a time (`ThemeMaker.busy`); 429s are retried. The result shows counts only, never questions: the host plays too. Free models' defaults change often; the names are settings for that reason.
+- **The app writes to the theme files:** `"used": true` is saved at each reveal, outside the room mutex. Draws prefer questions not asked this game, then unused ones. Any test or manual run that plays a game must point `trivia.themes-dir` at a copy, and must never set `DATABASE_URL` to the real hosted database.
 - With the theme limit (the room's default), `themeChoices` deals the picker `themesOffered()` ids: `THEMES_OFFERED` (8) while everyone is level, otherwise `THEMES_FOR_LEADER` (4) for first place plus `THEMES_PER_PLACE` (2) per place below, capped at 8 (so 4, 6, then 8). Ties share a place (`pickerPlace()`), which the picker is told while picking.
 - **Reveal hold:** Next is refused until the answer has been up `trivia.party.reveal-hold-ms` (1500) (`ThemePartyGame.revealHold`, zero in unit tests; `PartyFlowIntegrationTest` sets it to 0). The view sends `millisUntilNext` and `room.js` keeps the button disabled until then.
 - The deal: `themeChoices` hands out the ids once per turn and `pickTheme` refuses any other. Only call it with the full theme list: an empty one clears the deal.
-- Removing a theme moves it to `themes/removed/` (never deletes), and, like resetting used flags, is only allowed from the computer running the app, as any phone can open a host page.
+- Removing a theme moves it to `themes/removed/` (or sets `removed` on its row; never deletes), and, like resetting used flags, is only allowed for `isThemeAdmin()`: the computer running the app or a signed-in host, as any phone can open a host page.
 - `PartyQuestionView` omits the answer and explanation; `PartyRevealView` is the only view with them and is built only during the reveal. Theme load errors must not quote file contents, for the same reason.
 - `PartyPlayerView.correct` (who was right) is likewise null outside the reveal.
 - Answers are checked against a version *range* (`questionsOpenedVersion..version`), because simultaneous answers each bump `version`. Picking a theme uses the exact-match check.
@@ -120,21 +141,23 @@ Rooms are in memory only: restarting the server ends games in progress, and idle
 
 | Layer | Location | Notes |
 |---|---|---|
-| Controllers | `controller/` | `HomeController` (`/`), `QuestionListController` (`/questions`), `GameController` (single-player `/game`), `MultiplayerGameController` (hotseat `/multiplayer`), `HostController` (`/host`), `JoinController` (`/j/{code}`, `/play`), `RoomApiController` (`/api/room/...` JSON), `PartyHostController` (`/party/host`); `PartyViews.kt` builds the party JSON, `PartyUsedQuestions.kt` saves used flags |
+| Controllers | `controller/` | `HomeController` (`/`), `QuestionListController` (`/questions`), `GameController` (single-player `/game`), `MultiplayerGameController` (hotseat `/multiplayer`), `HostController` (`/host`), `JoinController` (`/j/{code}`, `/play`), `RoomApiController` (`/api/room/...` JSON), `PartyHostController` (`/party/host`), `HostLoginController` (`/host/login`), `ThemeAdminController` (theme upload/download), `ThemeMakerController` (`/party/host/make-theme`); `PartyViews.kt` builds the party JSON, `PartyUsedQuestions.kt` saves used flags |
 | Session keys | `controller/RoomSession.kt` | The `HttpSession` attribute names used by the networked game |
 | Service | `service/TriviaQuestionService.kt` | opentdb calls via suspend + `WebClient`. Caches the category list, buffers questions per (category, difficulty) — `getBufferedQuestion()` / `prefetch()` — and serialises outbound calls through `rateLimited()` to stay under opentdb's ~1 request / 5s limit |
 | Question dealing | `service/QuestionDealer.kt` | Puts the next question in front of a `MultiplayerGame`'s current player; shared by both multiplayer modes. Returns false rather than throwing when opentdb refuses |
 | Room registry | `service/GameRoomService.kt` | `ConcurrentHashMap` of live rooms, join-code generation, idle reaping. Also holds the room-wide tunables (`MIN_PLAYERS`, `FEEDBACK_DURATION`, `DEAL_RETRY_DELAY`) |
 | API models | `service/TriviaQuestionModel.kt` | `TriviaApiResponse` / `TriviaQuestion` / `TriviaCategory` — opentdb returns HTML-entity-encoded strings (`decoded()` unescapes them) |
 | Game models | `game/` | `QuizQuestion` / `AnsweredQuestion` (`GameModels.kt`); `MultiplayerGame` state machine + `MpPlayer` / `MpCategory` / `TurnOutcome` (`MultiplayerModels.kt`), `Serializable` for session storage; `GameRoom` / `LobbyPlayer` / `RoomFeedback` / `RoomPhase` (`GameRoom.kt`) for the networked game |
-| JPA entity | `entity/Entities.kt` | `User` entity (login, firstname, lastname, description) |
-| Repository | `repository/Repositories.kt` | `UserRepository` with `findByLogin` |
+| JPA entity | `entity/Entities.kt` | `User` entity (login, firstname, lastname, description); `ThemeFile` (a theme in the database) |
+| Repository | `repository/Repositories.kt` | `UserRepository` with `findByLogin`; `ThemeFileRepository` for themes in the database |
+| Theme storage | `service/ThemeStore.kt`, `DatabaseThemeStore.kt`, `ThemeStoreConfig.kt`, `DatabaseUrlEnvironment.kt`, `ThemeSync.kt` | See "Theme storage" above |
+| Theme maker | `service/maker/` | `ThemeMaker`, `LanguageModels.kt` (`GeminiModel`, `GroqModel`), `WebResearch.kt` (`TavilySearch`, `Wikipedia`), `ThemeMakerConfig` |
 | WebClient config | `webclient/WebClientConfig.kt` | Base URL `https://opentdb.com`; `logResponse()` filter is a dev debug aid that consumes and reconstructs the response body |
 | Extensions | `extension/Extensions.kt` | `LocalDateTime.format()`, `String.toSlug()` |
-| Templates | `resources/templates/` | `header`/`footer` partials wrap every page: `header` emits the full `<head>` (charset, viewport, stylesheet link), the branded header bar, and opens `<main class="container">`; `footer` closes it. Pages: `home`, `game`, `result`, `questions` (single-player); `mp-setup`, `mp-play`, `mp-feedback`, `mp-winner`, `mp-message` (hotseat); `host`, `join`, `play` (networked); `party-host`, `party-join` (Theme Party) |
+| Templates | `resources/templates/` | `header`/`footer` partials wrap every page: `header` emits the full `<head>` (charset, viewport, stylesheet link), the branded header bar, and opens `<main class="container">`; `footer` closes it. Pages: `home`, `game`, `result`, `questions` (single-player); `mp-setup`, `mp-play`, `mp-feedback`, `mp-winner`, `mp-message` (hotseat); `host`, `join`, `play` (networked); `party-host`, `party-join` (Theme Party); `host-login` |
 | Styling | `resources/static/css/styles.css` | Single stylesheet (blue/black/white theme, CSS custom properties). Served at `/css/styles.css` from Spring Boot's static resources. Templates carry a few semantic hooks: `.player`, `.error`, `.banner.ok` / `.banner.bad`, and for the networked game `.join-card`, `.roster`, `.answer`, `.room-status` |
 
-**Database:** H2 in-memory. Hibernate `globally_quoted_identifiers` is enabled (configured in `application.properties`).
+**Database:** H2 in-memory, unless `DATABASE_URL` points at Postgres (Neon when hosted). Hibernate `globally_quoted_identifiers` is enabled and `open-in-view` is off (configured in `application.properties`).
 
 **Client-side JS:** No build step or framework. Small one-off scripts stay inline (`game.mustache`'s 2-minute countdown that auto-submits the quiz); anything shared by two templates lives in `resources/static/js/`:
 - `pick-categories.js` — the "pick N random categories" button, used by `mp-setup` and `join` (the server re-validates the selection either way).
@@ -157,6 +180,13 @@ Rooms are in memory only: restarting the server ends games in progress, and idle
 | `game/ThemePartyGameTest.kt` | plain JUnit 5 | Theme Party turns, rounds, kicking, question choice (no Spring, no network) |
 | `controller/PartyFlowIntegrationTest.kt` | `@SpringBootTest(webEnvironment=RANDOM_PORT)` | Theme Party over HTTP: answer, next, kick, used flags. Uses a temporary themes folder |
 | `service/ThemeLoaderTest.kt` | plain JUnit 5 | Theme files: valid, malformed, too small, added later, marking and resetting used |
+| `service/DatabaseThemeStoreTest.kt` | `@DataJpaTest` | Themes in the database (H2): save, used, flags, remove, export, changes from another copy |
+| `service/DatabaseUrlEnvironmentTest.kt` | plain JUnit 5 | Neon-style `DATABASE_URL` → datasource settings |
+| `service/maker/ThemeMakerTest.kt` | plain JUnit 5 | Making a theme with fake models and search: blind check, drops, too few, naming, batching |
+| `service/maker/MakerClientsTest.kt` | plain JUnit 5 | Gemini, Groq, Tavily and Wikipedia clients against a stub `ExchangeFunction` |
+| `controller/HostLoginIntegrationTest.kt` | `@SpringBootTest(webEnvironment=RANDOM_PORT)` | Host password online: refused until signed in, lockout, players unaffected; no password, no page |
+| `controller/ThemeAdminIntegrationTest.kt` | `@SpringBootTest(webEnvironment=RANDOM_PORT)` | Upload and download over HTTP, refused online; theme maker without keys. Temporary themes folder |
+| `controller/ThemeTransferTest.kt` | plain JUnit 5 | Reading uploaded `.json`/`.zip` files safely; zipping a download |
 | `game/GameRoomTest.kt` | plain JUnit 5 | `GameRoom` phases, player-id ↔ seat mapping, reset (no Spring, no network) |
 | `game/RoomChatTest.kt` | plain JUnit 5 | Chat cleaning, length, rate limits, history cap, reactions (fake clock) |
 | `controller/ChatIntegrationTest.kt` | `@SpringBootTest(webEnvironment=RANDOM_PORT)` | Chat and reactions between devices; strangers refused |
