@@ -129,6 +129,30 @@
       <button type="submit" class="secondary">Upload</button>
     </form>
   </fieldset>
+
+  <fieldset>
+    <legend>Make a theme</legend>
+    {{#makerReady}}
+      <p class="question-meta">Searches the web, then AI writes up to 10 easy, 10 medium and 10 hard
+        questions from what it found, and a second AI checks each one without being told the answer.
+        You won't see the questions, so you can still play. {{makerDescription}}.</p>
+      <form method="post" action="/party/host/make-theme" id="make-theme">
+        <label>
+          Theme
+          <input type="text" name="topic" maxlength="100" required placeholder="e.g. Brooklyn Nine-Nine">
+        </label>
+        <label>
+          Links to use as well (optional, one per line): fan wikis, articles
+          <textarea name="links" rows="2" placeholder="https://..."></textarea>
+        </label>
+        <button type="submit">Make theme</button>
+        <p class="question-meta" id="make-theme-wait" hidden>Making the theme. This takes a minute or two: keep this page open.</p>
+      </form>
+    {{/makerReady}}
+    {{^makerReady}}
+      <p class="question-meta">To make themes with AI, set {{makerMissing}} where the app runs (see docs/RUNNING.md).</p>
+    {{/makerReady}}
+  </fieldset>
 {{/themeAdmin}}
 
 <div class="host-actions">
@@ -153,6 +177,15 @@
 <script>
   startRoom({ code: '{{code}}', mount: document.getElementById('room'), host: true });
   startChat({ code: '{{code}}' });
+
+  // Making a theme takes a while: say so, and stop a second press starting another.
+  var makeTheme = document.getElementById('make-theme');
+  if (makeTheme) {
+    makeTheme.addEventListener('submit', function () {
+      makeTheme.querySelector('button[type=submit]').disabled = true;
+      document.getElementById('make-theme-wait').hidden = false;
+    });
+  }
 
   function showHidden(button, hidden) {
     var item = button.closest('li');

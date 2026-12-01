@@ -15,6 +15,7 @@ import com.timeless.triviaquiz.game.THEME_QUESTION_SPLIT
 import com.timeless.triviaquiz.game.ThemePartyGame
 import com.timeless.triviaquiz.service.GameRoomService
 import com.timeless.triviaquiz.service.ThemeLoader
+import com.timeless.triviaquiz.service.maker.ThemeMakerSetup
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpSession
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +70,7 @@ data class DifficultySetting(val difficulty: String, val choices: List<RoundChoi
 class PartyHostController(
     private val gameRoomService: GameRoomService,
     private val themeLoader: ThemeLoader,
+    private val themeMakerSetup: ThemeMakerSetup,
     @Value("\${trivia.public-url:}") private val publicUrl: String,
     /** Whether to list this machine's Wi-Fi addresses: off when hosted online. */
     @Value("\${trivia.lan-links:true}") private val lanLinks: Boolean,
@@ -116,6 +118,9 @@ class PartyHostController(
         model["lanLinks"] = lanLinks
         model["themeStore"] = themeLoader.storeDescription
         model["themeStoreTemporary"] = !themeLoader.storeDurable
+        model["makerReady"] = themeMakerSetup.maker != null
+        model["makerMissing"] = themeMakerSetup.missing.joinToString(" and ")
+        model["makerDescription"] = themeMakerSetup.maker?.description.orEmpty()
         // Shown once: an upload's or a theme maker's result.
         model["hostMessage"] = (session.getAttribute(RoomSession.HOST_MESSAGE) as? HostMessage)
             ?.also { session.removeAttribute(RoomSession.HOST_MESSAGE) }

@@ -59,6 +59,8 @@ class ThemeAdminIntegrationTest {
         @DynamicPropertySource
         fun themes(registry: DynamicPropertyRegistry) {
             registry.add("trivia.themes-dir") { themesDir.toString() }
+            registry.add("trivia.gemini.api-key") { "" }
+            registry.add("trivia.tavily.api-key") { "" }
         }
     }
 
@@ -131,6 +133,21 @@ class ThemeAdminIntegrationTest {
         upload("swap.json" to themeJson("After").toByteArray())
 
         assertTrue("\"After\"" in themesDir.resolve("swap.json").readText())
+    }
+
+    @Test
+    fun `without its keys the theme maker says which are missing, and making one does nothing`() {
+        val page = http.getForEntity("http://localhost:$port/party/host", String::class.java).body.orEmpty()
+        assertTrue("set GEMINI_API_KEY and TAVILY_API_KEY" in page, "the host page says what to set")
+
+        val before = Files.list(themesDir).use { it.count() }
+        val response = http.postForEntity(
+            "http://localhost:$port/party/host/make-theme",
+            HttpEntity<LinkedMultiValueMap<String, String>>(LinkedMultiValueMap<String, String>().apply { add("topic", "Space") }),
+            String::class.java
+        )
+        assertEquals(HttpStatus.FOUND, response.statusCode)
+        assertEquals(before, Files.list(themesDir).use { it.count() })
     }
 
     @Test
