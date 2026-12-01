@@ -15,6 +15,7 @@ import com.timeless.triviaquiz.game.THEME_QUESTION_SPLIT
 import com.timeless.triviaquiz.game.ThemePartyGame
 import com.timeless.triviaquiz.service.GameRoomService
 import com.timeless.triviaquiz.service.ThemeLoader
+import com.timeless.triviaquiz.service.maker.ThemeMakerSetup
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpSession
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +30,6 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.ResponseBody
-import java.net.InetAddress
 import java.time.Duration
 
 /**
@@ -70,7 +70,10 @@ data class DifficultySetting(val difficulty: String, val choices: List<RoundChoi
 class PartyHostController(
     private val gameRoomService: GameRoomService,
     private val themeLoader: ThemeLoader,
+    private val themeMakerSetup: ThemeMakerSetup,
     @Value("\${trivia.public-url:}") private val publicUrl: String,
+    /** Whether to list this machine's Wi-Fi addresses: off when hosted online. */
+    @Value("\${trivia.lan-links:true}") private val lanLinks: Boolean,
     /** How long the theme name shows before each question. */
     @Value("\${trivia.party.theme-flash-ms:1000}") private val themeFlashMs: Long,
     /** How long the answer stays up before anyone can press Next. */
@@ -90,7 +93,7 @@ class PartyHostController(
 
         model["title"] = "Host a Theme Party"
         model["code"] = room.code
-        model["joinLinks"] = joinLinks(joinUrls(request, room.code, publicUrl))
+        model["joinLinks"] = joinLinks(joinUrls(request, room.code, publicUrl, lanLinks))
         model["inLobby"] = room.phase == RoomPhase.LOBBY
         model["timeLimit"] = room.timeLimit
         model["limitThemes"] = room.limitThemes
@@ -110,7 +113,17 @@ class PartyHostController(
         model["anyHidden"] = hiddenCount > 0
         model["anyFlagged"] = catalog.themes.any { it.flags > 0 }
         model["themeErrors"] = catalog.errors
-        model["onHostComputer"] = isHostComputer(request)
+        model["themeAdmin"] = isThemeAdmin(request)
+        model["signedIn"] = isSignedInHost(request)
+        model["lanLinks"] = lanLinks
+        model["themeStore"] = themeLoader.storeDescription
+        model["themeStoreTemporary"] = !themeLoader.storeDurable
+        model["makerReady"] = themeMakerSetup.maker != null
+        model["makerMissing"] = themeMakerSetup.missing.joinToString(" and ")
+        model["makerDescription"] = themeMakerSetup.maker?.description.orEmpty()
+        // Shown once: an upload's or a theme maker's result.
+        model["hostMessage"] = (session.getAttribute(RoomSession.HOST_MESSAGE) as? HostMessage)
+            ?.also { session.removeAttribute(RoomSession.HOST_MESSAGE) }
         return "party-host"
     }
 
@@ -123,13 +136,14 @@ class PartyHostController(
         session: HttpSession
     ): String {
         val room = hostedRoom(session) ?: return "redirect:/party/host"
+        withContext(Dispatchers.IO) { themeLoader.refresh() }
         room.mutex.withLock {
             saveSettings(room, timeLimit, limitThemes, rounds)
         }
         return "redirect:/party/host"
     }
 
-    /** Clears every theme's "used" flags. Only from the computer running the app. */
+    /** Clears every theme's "used" flags. Only from the computer running the app or a signed-in host. */
     @PostMapping("/party/host/reset-used")
     suspend fun resetUsed(
         @RequestParam(defaultValue = "false") timeLimit: Boolean,
@@ -139,7 +153,7 @@ class PartyHostController(
         request: HttpServletRequest
     ): String {
         val room = hostedRoom(session) ?: return "redirect:/party/host"
-        if (!isHostComputer(request)) return "redirect:/party/host"
+        if (!isThemeAdmin(request)) return "redirect:/party/host"
         val saved = withContext(Dispatchers.IO) { themeLoader.resetUsed() }
         room.mutex.withLock {
             saveSettings(room, timeLimit, limitThemes, rounds)
@@ -149,7 +163,7 @@ class PartyHostController(
         return "redirect:/party/host"
     }
 
-    /** Takes a theme out of every game. Only from the computer running the app. */
+    /** Takes a theme out of every game. Only from the computer running the app or a signed-in host. */
     @PostMapping("/party/host/remove-theme")
     suspend fun removeTheme(
         @RequestParam theme: String,
@@ -160,7 +174,7 @@ class PartyHostController(
         request: HttpServletRequest
     ): String {
         val room = hostedRoom(session) ?: return "redirect:/party/host"
-        if (!isHostComputer(request)) return "redirect:/party/host"
+        if (!isThemeAdmin(request)) return "redirect:/party/host"
 
         val removed = withContext(Dispatchers.IO) { themeLoader.remove(theme) }
         room.mutex.withLock {
@@ -304,13 +318,6 @@ class PartyHostController(
         THEME_QUESTION_SPLIT.keys.map { difficulty ->
             DifficultySetting(difficulty, ROUND_OPTIONS.map { RoundChoice(it, it == counts[difficulty]) })
         }
-
-    // Any phone on the LAN can open a host page of its own, so hosting a room isn't enough to be
-    // allowed to change theme files. The second test covers the computer browsing to its own LAN address.
-    // The tunnel runs on this computer too, so internet requests are ruled out first: they'd look local.
-    private fun isHostComputer(request: HttpServletRequest): Boolean =
-        !isFromInternet(request) &&
-            (InetAddress.getByName(request.remoteAddr).isLoopbackAddress || request.remoteAddr == request.localAddr)
 
     // The mode check matters: after a close or a reap the code could be reissued to a classic room.
     private fun hostedRoom(session: HttpSession): GameRoom? =

@@ -2,6 +2,17 @@
 
 <h1>{{title}}</h1>
 
+{{#hostMessage}}
+  <div class="banner {{#error}}bad{{/error}}{{^error}}ok{{/error}}" role="status">
+    <p>{{text}}</p>
+    {{#hasDetails}}
+      <ul>
+        {{#details}}<li>{{.}}</li>{{/details}}
+      </ul>
+    {{/hasDetails}}
+  </div>
+{{/hostMessage}}
+
 <div class="join-card">
   <p>Scan the code with a phone's camera, or open a browser and go to the address:</p>
   <div class="join-links">
@@ -14,9 +25,9 @@
     {{/joinLinks}}
   </div>
   {{^joinLinks}}
-    <p class="error">Couldn't work out this machine's network address. Check you're on Wi-Fi.</p>
+    <p class="error">{{#lanLinks}}Couldn't work out this machine's network address. Check you're on Wi-Fi.{{/lanLinks}}{{^lanLinks}}No public address is set (trivia.public-url).{{/lanLinks}}</p>
   {{/joinLinks}}
-  <p class="join-hint">Everyone must be on the same Wi-Fi. Room code <strong>{{code}}</strong>.</p>
+  <p class="join-hint">{{#lanLinks}}Everyone must be on the same Wi-Fi. {{/lanLinks}}Room code <strong>{{code}}</strong>.</p>
 </div>
 
 <div id="room"></div>
@@ -57,7 +68,7 @@
   <fieldset>
     <legend>Themes</legend>
     {{^themes}}
-      <p>No themes yet. Add JSON files to the <code>themes/</code> folder, then refresh.</p>
+      <p>No themes yet. Upload theme files below{{#themeAdmin}}, or make one{{/themeAdmin}}, then refresh.</p>
     {{/themes}}
     {{#anyFlagged}}
       <p class="question-meta">Players flagged some themes as bad while picking. They're listed first: consider removing them.</p>
@@ -73,35 +84,76 @@
           {{! data-hide-theme: the script below sends it without reloading. The formaction is the fallback. }}
           <button type="submit" class="secondary small" formaction="/party/host/hide-theme"
             name="theme" value="{{id}}" data-hide-theme="{{id}}">{{#hidden}}Show{{/hidden}}{{^hidden}}Hide{{/hidden}}</button>
-          {{#onHostComputer}}
+          {{#themeAdmin}}
             <button type="submit" class="secondary small" formaction="/party/host/remove-theme"
               name="theme" value="{{id}}" data-label="{{name}}"
-              onclick="return confirm('Remove ' + this.dataset.label + '? The file moves to themes/removed.')">Remove</button>
-          {{/onHostComputer}}
+              onclick="return confirm('Remove ' + this.dataset.label + '? It is kept aside, not deleted.')">Remove</button>
+          {{/themeAdmin}}
         </li>
       {{/themes}}
     </ul>
     {{#themeErrors}}
       <p class="error">
         Skipped {{file}}: {{reason}}
-        {{#onHostComputer}}
+        {{#themeAdmin}}
           <button type="submit" class="secondary small" formaction="/party/host/remove-theme"
             name="theme" value="{{file}}" data-label="{{file}}"
-            onclick="return confirm('Remove ' + this.dataset.label + '? The file moves to themes/removed.')">Remove</button>
-        {{/onHostComputer}}
+            onclick="return confirm('Remove ' + this.dataset.label + '? It is kept aside, not deleted.')">Remove</button>
+        {{/themeAdmin}}
       </p>
     {{/themeErrors}}
     <button type="submit" class="secondary" formaction="/party/host/refresh">Refresh themes</button>
-    {{#onHostComputer}}
+    {{#themeAdmin}}
       <button type="submit" class="secondary" formaction="/party/host/reset-used"
         onclick="return confirm('Mark every question in every theme as unused?')">Reset used questions</button>
-    {{/onHostComputer}}
+    {{/themeAdmin}}
   </fieldset>
 
   {{#inLobby}}
     <button type="submit">Start game</button>
   {{/inLobby}}
 </form>
+
+{{#themeAdmin}}
+  <fieldset>
+    <legend>Theme files</legend>
+    <p class="question-meta">Themes are kept in {{themeStore}}.
+      {{#themeStoreTemporary}}<strong class="error">They'll be lost when the app restarts: download them before then.</strong>{{/themeStoreTemporary}}</p>
+    <p><a href="/party/host/themes.zip" download>Download all themes (.zip)</a></p>
+    <form method="post" action="/party/host/upload" enctype="multipart/form-data">
+      <label>
+        Upload theme files: one or more <code>.json</code> files, or a <code>.zip</code> of them. A theme
+        with the same file name is replaced.
+        <input type="file" name="files" accept=".json,.zip,application/json,application/zip" multiple required>
+      </label>
+      <button type="submit" class="secondary">Upload</button>
+    </form>
+  </fieldset>
+
+  <fieldset>
+    <legend>Make a theme</legend>
+    {{#makerReady}}
+      <p class="question-meta">Searches the web, then AI writes up to 10 easy, 10 medium and 10 hard
+        questions from what it found, and a second AI checks each one without being told the answer.
+        You won't see the questions, so you can still play. {{makerDescription}}.</p>
+      <form method="post" action="/party/host/make-theme" id="make-theme">
+        <label>
+          Theme
+          <input type="text" name="topic" maxlength="100" required placeholder="e.g. Brooklyn Nine-Nine">
+        </label>
+        <label>
+          Links to use as well (optional, one per line): fan wikis, articles
+          <textarea name="links" rows="2" placeholder="https://..."></textarea>
+        </label>
+        <button type="submit">Make theme</button>
+        <p class="question-meta" id="make-theme-wait" hidden>Making the theme. This takes a minute or two: keep this page open.</p>
+      </form>
+    {{/makerReady}}
+    {{^makerReady}}
+      <p class="question-meta">To make themes with AI, set {{makerMissing}} where the app runs (see docs/RUNNING.md).</p>
+    {{/makerReady}}
+  </fieldset>
+{{/themeAdmin}}
 
 <div class="host-actions">
   <form method="post" action="/party/host/reset">
@@ -110,6 +162,11 @@
   <form method="post" action="/party/host/close">
     <button type="submit" class="secondary">Close room</button>
   </form>
+  {{#signedIn}}
+    <form method="post" action="/host/logout">
+      <button type="submit" class="secondary">Sign out</button>
+    </form>
+  {{/signedIn}}
 </div>
 
 <p><a href="/">Back to home</a></p>
@@ -120,6 +177,15 @@
 <script>
   startRoom({ code: '{{code}}', mount: document.getElementById('room'), host: true });
   startChat({ code: '{{code}}' });
+
+  // Making a theme takes a while: say so, and stop a second press starting another.
+  var makeTheme = document.getElementById('make-theme');
+  if (makeTheme) {
+    makeTheme.addEventListener('submit', function () {
+      makeTheme.querySelector('button[type=submit]').disabled = true;
+      document.getElementById('make-theme-wait').hidden = false;
+    });
+  }
 
   function showHidden(button, hidden) {
     var item = button.closest('li');

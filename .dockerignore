@@ -1,0 +1,10 @@
+.git
+.gradle
+.idea
+.claude
+build
+themes
+local.properties
+STATUS.md
+CLAUDE.local.md
+*.log

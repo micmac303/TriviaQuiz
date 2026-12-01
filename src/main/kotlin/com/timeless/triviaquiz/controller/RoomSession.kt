@@ -19,4 +19,10 @@ object RoomSession {
 
     /** The join code of the Theme Party room this browser is hosting. */
     const val HOSTED_PARTY_CODE = "hostedPartyCode"
+
+    /** True once this browser has signed in with the host password, unlocking host pages online. */
+    const val HOST_SIGNED_IN = "hostSignedIn"
+
+    /** A one-off message for the Theme Party host page, such as an upload's result. */
+    const val HOST_MESSAGE = "partyHostMessage"
 }
