@@ -10,15 +10,9 @@ import com.timeless.triviaquiz.game.THEME_QUESTION_SPLIT
 import com.timeless.triviaquiz.game.Theme
 import com.timeless.triviaquiz.game.ThemeQuestion
 import org.slf4j.LoggerFactory
-import org.springframework.beans.factory.annotation.Value
-import org.springframework.stereotype.Service
 import java.io.IOException
 import java.io.UncheckedIOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import kotlin.io.path.extension
-import kotlin.io.path.name
 
 /** Why a theme file was skipped. */
 data class ThemeError(val file: String, val reason: String)
@@ -26,20 +20,22 @@ data class ThemeError(val file: String, val reason: String)
 data class ThemeCatalog(val themes: List<Theme>, val errors: List<ThemeError>)
 
 /**
- * Reads the themes folder afresh on every [load], so added or edited files appear without a restart.
- * A bad file is reported and skipped; it never stops the others loading. This is also the only
- * writer: it sets and clears each question's "used" flag, counts a theme's "flags" (marked as a bad
- * theme by pickers), and moves removed themes aside.
+ * Reads the themes afresh on every [load], so added or edited ones appear without a restart. A bad
+ * file is reported and skipped; it never stops the others loading. This is also the only writer:
+ * it sets and clears each question's "used" flag, counts a theme's "flags" (marked as a bad theme by
+ * pickers), saves uploaded and generated themes, and sets removed ones aside.
+ *
+ * Where the files live is up to the [ThemeStore]: a folder, or a database when hosted.
  *
  * Error reasons give positions and field names but never values from the file: any device on the
  * LAN can open the host page that shows them, and the values include answers.
  */
-@Service
-class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
+class ThemeLoader(private val store: ThemeStore) {
+
+    /** A folder of theme files, as most tests and the laptop use. */
+    constructor(themesDir: String) : this(FolderThemeStore(Path.of(themesDir)))
 
     private val logger = LoggerFactory.getLogger(javaClass)
-
-    private val folder: Path = Path.of(themesDir).toAbsolutePath()
 
     // Strict, as these files are edited by hand: a repeated key or stray text after the closing
     // brace would otherwise silently lose questions.
@@ -55,7 +51,16 @@ class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
     // Windows won't replace a file that is open, so reads and writes must not overlap.
     private val fileLock = Any()
 
+    /** Where the themes are kept, for the host page. */
+    val storeDescription: String get() = store.description
+
+    /** False when the themes will be lost on a restart. */
+    val storeDurable: Boolean get() = store.durable
+
     fun load(): ThemeCatalog = synchronized(fileLock) { readCatalog() }
+
+    /** Forgets anything the store cached, so changes made elsewhere show at once. */
+    fun refresh() = synchronized(fileLock) { store.refresh() }
 
     /**
      * Sets "used" on one question. [themeId] must come from a loaded [Theme], never from a client.
@@ -63,7 +68,7 @@ class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
      * false if the save failed.
      */
     fun markUsed(themeId: String, question: String): Boolean = synchronized(fileLock) {
-        if (Files.notExists(folder.resolve(themeId))) return true
+        if (!exists(themeId)) return true
         rewrite(themeId) { questions ->
             val match = questions.firstOrNull { it.path("question").asText().trim() == question }
             if (match is ObjectNode && !match.path("used").asBoolean()) {
@@ -80,7 +85,7 @@ class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
      * [themeId] must come from a loaded [Theme], never from a client. Returns false if the save failed.
      */
     fun flag(themeId: String): Boolean = synchronized(fileLock) {
-        if (Files.notExists(folder.resolve(themeId))) return false
+        if (!exists(themeId)) return false
         rewriteRoot(themeId) { root ->
             root.put("flags", root.path("flags").asInt(0).coerceAtLeast(0) + 1)
             true
@@ -88,21 +93,13 @@ class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
     }
 
     /**
-     * Moves a theme file, valid or not, into [REMOVED_FOLDER], which [load] doesn't read. Moved
-     * rather than deleted, as themes may exist nowhere else. [fileName] may come from a client: it is
-     * only ever matched against the folder listing. Returns false if there was no such file or it
-     * couldn't be moved.
+     * Sets a theme file, valid or not, aside where [load] doesn't read it. Moved rather than
+     * deleted, as themes may exist nowhere else. [fileName] may come from a client: the store only
+     * matches it against its own listing. Returns false if there was no such file or it couldn't be moved.
      */
     fun remove(fileName: String): Boolean = synchronized(fileLock) {
         try {
-            val file = themeFiles().firstOrNull { it.name == fileName } ?: return false
-            val removedFolder = Files.createDirectories(folder.resolve(REMOVED_FOLDER))
-            var target = removedFolder.resolve(file.name)
-            var copy = 1
-            // Never overwrite a theme of the same name that was removed earlier.
-            while (Files.exists(target)) target = removedFolder.resolve("${++copy}-${file.name}")
-            Files.move(file, target)
-            true
+            store.remove(fileName)
         } catch (e: IOException) {
             logger.warn("Couldn't remove theme {} ({})", fileName, e.javaClass.simpleName)
             false
@@ -122,6 +119,79 @@ class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
             .all { it } // After the map, so one failure doesn't stop the rest being reset.
     }
 
+    /**
+     * Checks [text] as a theme file called [fileName] without saving it. Null if it's valid,
+     * otherwise why not (never quoting the file, as for [load]).
+     */
+    fun validate(fileName: String, text: String): ThemeError? =
+        try {
+            parse(fileName, text)
+            null
+        } catch (e: InvalidThemeException) {
+            ThemeError(fileName, e.reason)
+        } catch (e: JsonProcessingException) {
+            ThemeError(fileName, notJson(e))
+        }
+
+    /**
+     * Saves an uploaded theme, replacing any active one of the same name. [fileName] may come from
+     * a client: it must be a plain `.json` name. Null if saved, otherwise why not.
+     */
+    fun save(fileName: String, text: String): ThemeError? = synchronized(fileLock) {
+        if (!isSafeThemeName(fileName)) {
+            return ThemeError(fileName, "The name must end in .json and use only letters, numbers, spaces, dots, dashes and brackets.")
+        }
+        validate(fileName, text)?.let { return it }
+        try {
+            store.write(fileName, text)
+            null
+        } catch (e: IOException) {
+            logger.warn("Couldn't save theme {} ({})", fileName, e.javaClass.simpleName)
+            ThemeError(fileName, "Couldn't save it (${e.javaClass.simpleName}).")
+        }
+    }
+
+    /**
+     * Saves a theme built in code, such as a generated one, laid out like a hand-written file,
+     * under [baseName] or the first free variation of it. Returns the name used, or an error.
+     */
+    fun saveNew(baseName: String, root: ObjectNode): Result<String> = synchronized(fileLock) {
+        val name = freeName(baseName)
+        val text = format(root) + "\n"
+        save(name, text)?.let { return Result.failure(IllegalArgumentException(it.reason)) }
+        Result.success(name)
+    }
+
+    /** Every active theme as (name, text), plus removed ones as ("removed/name", text), for a download. */
+    fun export(): List<Pair<String, String>> = synchronized(fileLock) {
+        val active = store.list().map { it to store.read(it) }
+        val removed = store.removed()
+            .groupBy { it.first }
+            .flatMap { (name, copies) ->
+                copies.mapIndexed { index, (_, text) ->
+                    val unique = if (index == 0) name else "${index + 1}-$name"
+                    "removed/$unique" to text
+                }
+            }
+        active + removed
+    }
+
+    /** [baseName] (without ".json"), or with -2, -3... added, whichever isn't taken. */
+    private fun freeName(baseName: String): String {
+        val stem = baseName.removeSuffix(".json").trim('-', ' ').ifEmpty { "theme" }.take(100)
+        val taken = store.list().map { it.lowercase() }.toSet()
+        return generateSequence(1) { it + 1 }
+            .map { if (it == 1) "$stem.json" else "$stem-$it.json" }
+            .first { it.lowercase() !in taken }
+    }
+
+    private fun exists(themeId: String): Boolean =
+        try {
+            store.exists(themeId)
+        } catch (e: IOException) {
+            false
+        }
+
     /** Applies [change] to a file's questions, saving only if it reports a change. */
     private fun rewrite(themeId: String, change: (JsonNode) -> Boolean): Boolean =
         rewriteRoot(themeId) { change(it.path("questions")) }
@@ -129,41 +199,19 @@ class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
     /** Applies [change] to a file's top-level object, saving only if it reports a change. */
     private fun rewriteRoot(themeId: String, change: (ObjectNode) -> Boolean): Boolean {
         return try {
-            val file = folder.resolve(themeId)
-            val original = Files.readString(file)
+            val original = store.read(themeId)
             val root = mapper.readTree(original) as? ObjectNode ?: return false
             if (!change(root)) return true
 
             var json = format(root)
             if (original.endsWith("\n")) json += "\n"
             if ("\r\n" in original) json = json.replace("\n", "\r\n")
-            replaceFile(file, json)
+            store.write(themeId, json)
             true
         } catch (e: IOException) {
             // Not e.message: as in readCatalog, it may quote an answer.
             logger.warn("Couldn't update {} ({})", themeId, e.javaClass.simpleName)
             false
-        }
-    }
-
-    /** Writes beside [file] and renames over it, so a crash can't leave half a theme. */
-    private fun replaceFile(file: Path, content: String) {
-        val temp = Files.createTempFile(folder, ".theme-", ".tmp")
-        try {
-            Files.writeString(temp, content)
-            var attempt = 1
-            while (true) {
-                try {
-                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-                    return
-                } catch (e: IOException) {
-                    // On Windows an editor or virus scanner can hold the file open for a moment.
-                    if (attempt++ == MOVE_ATTEMPTS) throw e
-                    Thread.sleep(MOVE_RETRY_MILLIS)
-                }
-            }
-        } finally {
-            Files.deleteIfExists(temp)
         }
     }
 
@@ -188,54 +236,49 @@ class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
         val themes = mutableListOf<Theme>()
         val errors = mutableListOf<ThemeError>()
 
-        val files = try {
-            themeFiles()
+        val names = try {
+            store.list()
         } catch (e: IOException) {
-            errors.add(folderError(e))
+            errors.add(storeError(e))
             emptyList()
         } catch (e: UncheckedIOException) { // Files.list reports failures mid-listing this way.
-            errors.add(folderError(e))
+            errors.add(storeError(e))
             emptyList()
         }
 
-        for (file in files) {
+        for (name in names) {
             try {
-                themes.add(parse(file))
+                themes.add(parse(name, store.read(name)))
             } catch (e: InvalidThemeException) {
-                errors.add(ThemeError(file.name, e.reason))
+                errors.add(ThemeError(name, e.reason))
             } catch (e: JsonProcessingException) {
-                // Not e.message: Jackson quotes the offending text, which may be an answer.
-                val where = e.location?.let { " at line ${it.lineNr}, column ${it.columnNr}" }.orEmpty()
-                errors.add(ThemeError(file.name, "Not valid JSON$where."))
+                errors.add(ThemeError(name, notJson(e)))
             } catch (e: IOException) {
-                errors.add(ThemeError(file.name, "Couldn't read the file (${e.javaClass.simpleName})."))
+                errors.add(ThemeError(name, "Couldn't read the file (${e.javaClass.simpleName})."))
             }
         }
 
         if (errors != loggedErrors) {
-            errors.forEach { logger.warn("Skipped theme {} in {}: {}", it.file, folder, it.reason) }
+            errors.forEach { logger.warn("Skipped theme {} in {}: {}", it.file, store.description, it.reason) }
             loggedErrors = errors
         }
         return ThemeCatalog(themes.sortedBy { it.name.lowercase() }, errors)
     }
 
-    private fun folderError(e: Exception) =
-        ThemeError(folder.name, "Couldn't read the folder (${e.javaClass.simpleName}).")
-
-    private fun themeFiles(): List<Path> {
-        if (!Files.exists(folder)) return emptyList()
-        return Files.list(folder).use { paths ->
-            paths.filter { it.extension.equals("json", ignoreCase = true) && Files.isRegularFile(it) }
-                .sorted()
-                .toList()
-        }
+    // Not e.message: Jackson quotes the offending text, which may be an answer.
+    private fun notJson(e: JsonProcessingException): String {
+        val where = e.location?.let { " at line ${it.lineNr}, column ${it.columnNr}" }.orEmpty()
+        return "Not valid JSON$where."
     }
 
-    private fun parse(file: Path): Theme {
-        val root = mapper.readTree(Files.readAllBytes(file))
-        if (!root.isObject) invalid("The file must contain a JSON object.")
+    private fun storeError(e: Exception) =
+        ThemeError(store.description, "Couldn't list the themes (${e.javaClass.simpleName}).")
 
-        val name = text(root.path("theme"), "\"theme\"")
+    private fun parse(name: String, text: String): Theme {
+        val root = mapper.readTree(text)
+        if (root == null || !root.isObject) invalid("The file must contain a JSON object.")
+
+        val themeName = text(root.path("theme"), "\"theme\"")
         val questionsNode = root.path("questions")
         if (!questionsNode.isArray) invalid("\"questions\" must be a list.")
         val questions = questionsNode.mapIndexed { index, node -> parseQuestion(node, index + 1) }
@@ -254,7 +297,7 @@ class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
             invalid("\"flags\" must be a whole number, 0 or more.")
         }
 
-        return Theme(id = file.name, name = name, questions = questions, flags = flags.asInt(0))
+        return Theme(id = name, name = themeName, questions = questions, flags = flags.asInt(0))
     }
 
     private fun parseQuestion(node: JsonNode, number: Int): ThemeQuestion {
@@ -294,12 +337,6 @@ class ThemeLoader(@Value("\${trivia.themes-dir:themes}") themesDir: String) {
     private fun text(node: JsonNode, label: String): String {
         if (!node.isTextual || node.textValue().isBlank()) invalid("$label must be non-empty text in quotes.")
         return node.textValue().trim()
-    }
-
-    private companion object {
-        const val REMOVED_FOLDER = "removed"
-        const val MOVE_ATTEMPTS = 5
-        const val MOVE_RETRY_MILLIS = 100L
     }
 
     private class InvalidThemeException(val reason: String) : Exception(reason)

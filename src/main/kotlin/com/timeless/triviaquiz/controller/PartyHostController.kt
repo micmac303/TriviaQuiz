@@ -123,6 +123,7 @@ class PartyHostController(
         session: HttpSession
     ): String {
         val room = hostedRoom(session) ?: return "redirect:/party/host"
+        withContext(Dispatchers.IO) { themeLoader.refresh() }
         room.mutex.withLock {
             saveSettings(room, timeLimit, limitThemes, rounds)
         }
