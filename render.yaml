@@ -1,0 +1,24 @@
+# Optional. A Render Blueprint describing the same web service docs/RUNNING.md sets up by hand.
+# Blueprints need the repo connected to Render through GitHub; deploying from the public repo URL,
+# follow the manual steps in docs/RUNNING.md instead and ignore this file.
+services:
+  - type: web
+    name: trivia-quiz
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /css/styles.css
+    envVars:
+      - key: TRIVIA_LAN_LINKS
+        value: "false"
+      - key: DATABASE_URL # Neon's connection string
+        sync: false
+      - key: TRIVIA_HOST_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false

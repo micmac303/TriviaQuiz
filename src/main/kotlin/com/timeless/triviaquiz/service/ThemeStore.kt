@@ -53,15 +53,13 @@ fun isSafeThemeName(name: String): Boolean =
 private val SAFE_NAME = Regex("[A-Za-z0-9][A-Za-z0-9 ._()-]*\\.json", RegexOption.IGNORE_CASE)
 
 /** Themes as `*.json` files in a folder, with removed ones moved into its `removed/` subfolder. */
-class FolderThemeStore(folder: Path) : ThemeStore {
+class FolderThemeStore(folder: Path, override val durable: Boolean = true) : ThemeStore {
 
     private val logger = LoggerFactory.getLogger(javaClass)
 
     val folder: Path = folder.toAbsolutePath()
 
     override val description: String get() = "the ${folder.name} folder"
-
-    override val durable: Boolean get() = true
 
     override fun list(): List<String> {
         if (!Files.exists(folder)) return emptyList()

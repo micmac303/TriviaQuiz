@@ -19,9 +19,11 @@ class ThemeStoreConfig {
         @Value("\${trivia.theme-store:folder}") kind: String,
         @Value("\${trivia.themes-dir:themes}") themesDir: String,
         @Value("\${spring.datasource.url:}") datasourceUrl: String,
+        /** Render sets RENDER on its services, whose disk is wiped on every deploy and restart. */
+        @Value("\${RENDER:}") onRender: String,
         repository: ThemeFileRepository
     ): ThemeStore = when (kind.trim().lowercase()) {
-        "folder" -> FolderThemeStore(Path.of(themesDir))
+        "folder" -> FolderThemeStore(Path.of(themesDir), durable = onRender.isBlank())
         // An in-memory H2 database is fine for tests, but a host must be told it won't last.
         "database" -> DatabaseThemeStore(repository, durable = !datasourceUrl.startsWith("jdbc:h2:mem") && datasourceUrl.isNotBlank())
         else -> throw IllegalArgumentException("trivia.theme-store must be folder or database, not $kind")
